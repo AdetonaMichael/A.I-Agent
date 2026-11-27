@@ -1,0 +1,33 @@
+[Unit]
+Description=Remonode Assistant - HTTP API
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=assistant
+Group=assistant
+WorkingDirectory=/opt/remonode-agent
+EnvironmentFile=/opt/remonode-agent/.env
+ExecStart=/opt/remonode-agent/venv/bin/uvicorn assistant.interfaces.api:app --host 127.0.0.1 --port 8000
+Restart=always
+RestartSec=3
+TimeoutStopSec=20
+
+# Hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/remonode-agent/data
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=assistant-api
+
+[Install]
+WantedBy=multi-user.target

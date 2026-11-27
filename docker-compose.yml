@@ -1,0 +1,28 @@
+services:
+  api:
+    build: .
+    container_name: assistant-api
+    env_file: .env
+    environment:
+      DATA_DIR: /app/data
+      API_HOST: 0.0.0.0
+      API_PORT: "8000"
+    volumes:
+      - ./data:/app/data
+    ports:
+      # Bound to localhost only - Caddy/nginx exposes it with HTTPS.
+      - "127.0.0.1:8000:8000"
+    restart: unless-stopped
+
+  telegram:
+    build: .
+    container_name: assistant-telegram
+    command: ["python", "-m", "assistant.interfaces.telegram_bot"]
+    env_file: .env
+    environment:
+      DATA_DIR: /app/data
+    volumes:
+      - ./data:/app/data
+    depends_on:
+      - api
+    restart: unless-stopped

@@ -1,0 +1,30 @@
+# Core agent stack (LangChain 1.x + LangGraph)
+langchain>=1.5,<2
+langchain-core>=1.8,<2
+langgraph>=1.2,<2
+langgraph-checkpoint-sqlite>=3.1,<4
+
+# Model providers (all have free tiers)
+langchain-groq>=1.2,<2
+langchain-google-genai>=4.5,<5
+langchain-openai>=1.8,<2        # also used for OpenRouter
+
+# Tools
+ddgs>=9.16,<10                  # DuckDuckGo search, no API key
+httpx>=0.28
+beautifulsoup4>=4.12
+
+# Interfaces
+fastapi>=0.165,<1
+uvicorn[standard]>=0.54,<1
+python-telegram-bot>=22.8,<23
+
+# Config / plumbing
+pydantic-settings>=2.16,<3
+python-dotenv>=1.0
+aiosqlite>=0.22
+tenacity>=9
+rich>=13
+
+# Dev
+pytest>=8

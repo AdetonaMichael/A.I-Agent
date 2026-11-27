@@ -1,0 +1,92 @@
+from __future__ import annotations
+
+from datetime import datetime
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from langchain.agents import create_agent
+from langchain.agents.middleware import (
+    AgentMiddleware,
+    ModelCallLimitMiddleware,
+    ModelFallbackMiddleware,
+    SummarizationMiddleware,
+    ToolCallLimitMiddleware,
+    ToolRetryMiddleware,
+)
+from langchain_core.language_models import BaseChatModel
+
+from .config import Settings, get_settings
+from .context import AssistantContext
+from .models import build_model_chain
+from .prompts import SYSTEM_PROMPT
+from .tools import ALL_TOOLS
+
+
+class FreshClockMiddleware(AgentMiddleware):
+    """Rewrite the system prompt on every model call so the agent always knows
+    the real current time (a long-running server would otherwise go stale)."""
+
+    def __init__(self, timezone_name: str) -> None:
+        super().__init__()
+        try:
+            self._tz = ZoneInfo(timezone_name)
+        except ZoneInfoNotFoundError:
+            self._tz = ZoneInfo("UTC")
+
+    def _context(self) -> str:
+        now = datetime.now(self._tz)
+        return (
+            "\n\n## Live runtime context\n"
+            f"- Current date/time: {now:%A, %d %B %Y, %H:%M:%S %Z}\n"
+            f"- User timezone: {self._tz.key}\n"
+            "- Long-term memory and reminders persist across restarts."
+        )
+
+    def wrap_model_call(self, request, handler):  # type: ignore[no-untyped-def]
+        prompt = (request.system_prompt or "") + self._context()
+        return handler(request.override(system_prompt=prompt))
+
+    async def awrap_model_call(self, request, handler):  # type: ignore[no-untyped-def]
+        prompt = (request.system_prompt or "") + self._context()
+        return await handler(request.override(system_prompt=prompt))
+
+
+def build_graph(
+    *,
+    settings: Settings | None = None,
+    model: BaseChatModel | None = None,
+    checkpointer=None,
+    tools=None,
+):
+    """Assemble the agent. `model` is injectable so tests can run offline."""
+    settings = settings or get_settings()
+
+    if model is None:
+        primary, fallbacks = build_model_chain(settings)
+    else:
+        primary, fallbacks = model, []
+
+    middleware = [
+        FreshClockMiddleware(settings.timezone),
+        ModelCallLimitMiddleware(run_limit=settings.max_model_calls_per_run),
+        ToolCallLimitMiddleware(run_limit=settings.max_tool_calls_per_run),
+        ToolRetryMiddleware(max_retries=2),
+        # Compress very long conversations before they blow the context window.
+        SummarizationMiddleware(
+            model=primary,
+            trigger=("messages", 60),
+            keep=("messages", 20),
+        ),
+    ]
+
+    if fallbacks:
+        middleware.append(ModelFallbackMiddleware(*fallbacks))
+
+    return create_agent(
+        model=primary,
+        tools=list(tools if tools is not None else ALL_TOOLS),
+        system_prompt=SYSTEM_PROMPT.format(app_name=settings.app_name),
+        middleware=middleware,
+        context_schema=AssistantContext,
+        checkpointer=checkpointer,
+        name="remonode_assistant",
+    )

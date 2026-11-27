@@ -1,0 +1,32 @@
+[Unit]
+Description=Remonode Assistant - Telegram bot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=assistant
+Group=assistant
+WorkingDirectory=/opt/remonode-agent
+EnvironmentFile=/opt/remonode-agent/.env
+ExecStart=/opt/remonode-agent/venv/bin/python -m assistant.interfaces.telegram_bot
+Restart=always
+RestartSec=5
+TimeoutStopSec=20
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/remonode-agent/data
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=assistant-telegram
+
+[Install]
+WantedBy=multi-user.target
