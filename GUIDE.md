@@ -1,16 +1,18 @@
 # Build a Personal AI Assistant on Free Models
 
-**Python · LangChain 1.x · LangGraph · SQLite · FastAPI · Telegram · Ubuntu VPS**
+**Python · LangChain 1.x · LangGraph · SQLite · FastAPI · local voice · Telegram · Ubuntu VPS**
 
 This is the complete guide that goes with the code in this folder. It assumes you
 can write basic Python but have never built an agent. By the end you will have a
 personal assistant that:
 
-- talks to you from a terminal, an HTTP API, or Telegram,
+- talks to you from a terminal, a local voice interface, an HTTP API, or Telegram,
 - searches the web and reads pages,
 - remembers facts across restarts,
 - writes files in its own sandbox,
 - sets reminders that actually fire,
+- prepares individual and small opt-in bulk emails, with explicit confirmation
+  before sending,
 - runs 24/7 on a $4/month VPS (or a free-tier cloud VM),
 - costs **$0** in model usage on free API tiers.
 
@@ -18,7 +20,7 @@ Everything described here is already implemented and tested in this repository.
 The tests run offline, without an API key:
 
 ```bash
-python -m pytest      # 11 passed
+python -m pytest      # 26 passed
 ```
 
 > **Versions used and verified:** Python 3.14.7, `langchain 1.5.2`,
@@ -38,7 +40,9 @@ python -m pytest      # 11 passed
 6. [Add your own tool](#6-add-your-own-tool)
 7. [Memory: short-term vs long-term](#7-memory-short-term-vs-long-term)
 8. [RAG over your own documents (optional)](#8-rag-over-your-own-documents-optional)
-9. [Interfaces: CLI, HTTP API, Telegram](#9-interfaces-cli-http-api-telegram)
+9. [Interfaces: CLI, HTTP API, Telegram, local voice, and email](#9-interfaces-cli-http-api-telegram-local-voice-and-email)
+   - [Local voice interface](#94-local-voice)
+   - [Outgoing email](#95-email)
 10. [Deploy to a VPS](#10-deploy-to-a-vps)
 11. [Operating on free tiers](#11-operating-on-free-tiers)
 12. [Security](#12-security)
@@ -288,6 +292,16 @@ venv\Scripts\activate
 pip install -r requirements.txt
 ```
 
+Voice is optional and its heavier local model dependencies are separate:
+
+```bat
+pip install -r requirements-voice.txt
+```
+
+On Windows, `sounddevice` installs PortAudio with pip. On Ubuntu/Debian, install
+it first with `sudo apt install libportaudio2 portaudio19-dev`. Model files are
+downloaded on the first voice run; you do not need an STT or TTS API key.
+
 > If `python3` prints the Microsoft Store message, use `python` or `py`. See
 > [§13](#13-troubleshooting). A working `venv` already exists in this folder.
 
@@ -369,20 +383,33 @@ assistant/
 ├── models.py            provider construction + fallback chain
 ├── prompts.py           the system prompt
 ├── graph.py             create_agent + middleware
-├── db.py                SQLite: memories, reminders
+├── db.py                SQLite: memories, reminders, email consent and drafts
 ├── context.py           per-chat context passed to tools
 ├── messages.py          safe text extraction from message content
+├── conversation.py      shared streamed conversation manager
+├── rendering.py         independent live Markdown terminal renderer
 ├── reminders.py         background delivery loop
+├── voice/
+│   ├── audio.py         microphone and speaker I/O
+│   ├── stt.py           local faster-whisper transcription
+│   ├── tts.py           local Piper synthesis
+│   ├── normalizer.py    Markdown-aware speech text normalization
+│   ├── output.py        streaming speech and OGG/Opus encoding
+│   ├── vad.py           WebRTC speech segmentation
+│   └── session.py       turn coordination and interruption handling
 ├── tools/
 │   ├── web.py           web_search, fetch_url (with SSRF guard)
 │   ├── notes.py         remember, recall, forget
 │   ├── files.py         read_file, write_file, list_files (sandboxed)
 │   ├── time_tools.py    current_time
-│   └── reminders.py     create/list/cancel reminder
+│   ├── reminders.py     create/list/cancel reminder
+│   └── email.py         consent-aware SMTP email tools
 └── interfaces/
     ├── cli.py           Rich terminal chat
     ├── api.py           FastAPI + SSE streaming + auth
-    └── telegram_bot.py  Telegram bot + reminder delivery
+    ├── telegram_bot.py  Telegram bot + reminder delivery
+    └── voice.py         optional local voice CLI
+requirements-voice.txt   optional voice-only dependencies
 ```
 
 ### 4.1 `config.py` — one source of truth
@@ -534,23 +561,30 @@ Note the two methods: `wrap_model_call` for the sync CLI, `awrap_model_call` for
 the async API and Telegram. Implement both or the async path silently skips your
 middleware.
 
-### 4.7 `interfaces/` — three front doors, one agent
+### 4.7 `interfaces/` — front doors to one agent
 
-- **`cli.py`** streams tokens with `agent.stream(..., stream_mode="messages")`,
-  keeps one thread per session, and runs reminders in a daemon thread.
+- **`cli.py`** streams the shared `ConversationManager` response through a live
+  Markdown renderer, shares a persisted thread with local voice, and runs
+  reminders in a daemon thread.
+- **`voice.py`** is an optional local microphone/speaker interface. Its STT,
+  VAD and audio adapters live in `assistant/voice/`. The speech normalizer and
+  Piper renderer independently consume original response chunks; barge-in
+  stops playback while the agent stream finishes and saves its checkpoint.
 - **`api.py`** exposes `/chat`, `/chat/stream` (SSE), `/notifications` and
   `/health`; bearer-token auth is enabled as soon as `API_TOKEN` is set.
 - **`telegram_bot.py`** allowlists user IDs, keeps one thread per chat, sends
-  "typing…", splits long replies at 4,000 characters, and delivers reminders.
+  text and voice notes through the same agent, runs long voice work
+  asynchronously, splits long replies at 4,000 characters, and delivers
+  reminders. Voice transcription and synthesis use the local optional stack.
 
-All three pass the same two things into the agent:
+The adapters pass the same conversation thread and context into the agent via
+`ConversationManager`:
 
 ```python
-agent.ainvoke(
-    {"messages": [{"role": "user", "content": text}]},
-    config={"configurable": {"thread_id": thread_id}},   # conversation
-    context=AssistantContext(chat_id=f"tg:{chat_id}"),   # who is talking
-)
+manager = ConversationManager(agent, thread_id=thread_id, chat_id=chat_id)
+for original_chunk in manager.stream(user_text):
+    terminal_renderer.feed(original_chunk)  # original Markdown response
+    speech_renderer.feed(original_chunk)    # independently normalized for TTS
 ```
 
 `thread_id` scopes **history**. `context` scopes **side effects** (which chat a
@@ -558,14 +592,18 @@ reminder belongs to). Mixing them up is the most common multi-user bug.
 
 ### 4.8 `tests/` — the part people skip
 
-Eleven tests, no network, no key:
+The offline suite requires no network or API key. It covers:
 
 - graph builds and replies (fake model),
 - a scripted tool call actually writes to SQLite through `ToolRuntime`,
 - async graph works with the real `AsyncSqliteSaver`,
 - memory upsert/forget, reminder lifecycle, time parsing,
 - filesystem sandbox rejects `../../etc/passwd`,
-- HTTP API works with and without auth.
+- HTTP API works with and without auth,
+- voice configuration, VAD segmentation, sentence-aware normalization, and
+  Telegram OGG/Opus encoding work without a microphone or downloaded model,
+- shared conversation streaming, Telegram voice input, text fallback, and
+  interruptible speech output.
 
 This is how you change the agent without breaking it at 2am.
 
@@ -859,7 +897,7 @@ Notes:
 
 ---
 
-## 9. Interfaces: CLI, HTTP API, Telegram
+## 9. Interfaces: CLI, HTTP API, Telegram, and local voice
 
 ### 9.1 CLI
 
@@ -933,8 +971,120 @@ python -m assistant.interfaces.telegram_bot
 Telegram is the best interface for daily use: it is on your phone, reminders
 arrive as messages, and you do not need a domain or open ports.
 
+To accept voice notes, install the optional local speech stack:
+
+```bash
+pip install -r requirements-voice.txt
+```
+
+Send a voice note as usual; it is transcribed locally with faster-whisper and
+passed through the same agent, tools, memory, and per-chat conversation thread
+as text. The bot sends the original text response and, by default, an OGG/Opus
+voice note synthesized locally with Piper. The first voice note may download
+the configured Whisper model and Piper voice. Set
+`TELEGRAM_VOICE_REPLIES_ENABLED=false` to keep voice-note input while disabling
+spoken replies; transcription remains available. `VOICE_ENABLED` is only for
+the local microphone CLI. If Piper or Opus encoding is unavailable, the bot
+still sends its text response. Telegram voice notes are limited to 120 seconds
+and 20 MB.
+
 > Only one process may poll a bot token. If you see `Conflict: terminated by
 > other getUpdates`, another copy is running (or you deployed twice).
+
+### 9.4 Local voice
+
+The voice interface runs on the computer that has the microphone and speakers.
+It is a separate process from the regular CLI/API/Telegram interfaces, and it
+is disabled by default.
+
+1. Install the optional dependencies:
+
+   ```bash
+   pip install -r requirements-voice.txt
+   ```
+
+2. In `.env`, enable voice and use the default English voice:
+
+   ```dotenv
+   VOICE_ENABLED=true
+   VOICE_LANGUAGE=en
+   VOICE_INPUT_MODE=push_to_talk
+   ```
+
+   The STT model (`base`) and Piper voice (`en_US-hifi_tts_92-medium`) are
+   downloaded into `DATA_DIR/voice/models` the first time they are needed.
+   faster-whisper and the default Whisper weights are MIT; the WebRTC wrapper
+   is MIT. The Piper engine is GPL-3.0-or-later; that voice's card lists CC BY
+   4.0, so preserve attribution if redistributing it. Check the individual
+   model card before choosing another voice.
+
+3. Find the available audio devices and start the interface:
+
+   ```bash
+   python -m assistant.interfaces.voice --list-devices
+   python -m assistant.interfaces.voice
+   ```
+
+   In push-to-talk mode, hold Space while speaking. For hands-free listening,
+   set `VOICE_INPUT_MODE=continuous`; VAD starts and ends each utterance.
+   Speaking while a reply is being played interrupts it when
+   `VOICE_INTERRUPTIBLE=true`. Headphones reduce the chance that speaker audio
+   is mistaken for your speech.
+
+The audio/STT/TTS path is local and does not save recordings. The recognized
+transcript is still sent to the LLM provider configured for the agent, just as
+typed messages are. The CLI and voice interface share a persisted conversation
+thread; starting `/new` in the text CLI resets it for both modes. Terminal
+Markdown rendering and speech normalization independently consume the original
+agent response, so speech formatting never alters the text answer. Barge-in
+stops playback while the current agent turn finishes in the background,
+preserving its conversation checkpoint. The voice interface requires the
+agent's usual model configuration and API key.
+
+### 9.5 Email
+
+The email tools use a TLS-enabled SMTP submission server and Python's standard
+library; no additional package is needed. Add the mail settings to `.env`:
+
+```dotenv
+MAIL_SMTP_HOST=smtp.gmail.com
+MAIL_SMTP_PORT=587
+MAIL_SMTP_USERNAME=your-address@gmail.com
+MAIL_SMTP_PASSWORD=your-provider-app-password
+MAIL_SMTP_USE_SSL=false
+MAIL_FROM_ADDRESS=your-address@gmail.com
+MAIL_FROM_NAME=Remonode Assistant
+```
+
+Port 587 uses STARTTLS. For a provider that requires implicit TLS on port 465,
+set `MAIL_SMTP_PORT=465` and `MAIL_SMTP_USE_SSL=true`. Use the credential
+recommended by your mail provider (for Gmail, typically an app password), not
+your regular account password. Keep SMTP credentials private and never paste
+them into chat.
+
+The tools provide a review-first flow:
+
+1. Add a contact only after they have explicitly opted in. For example, tell
+   the agent: “Add Alex at alex@example.com; they opted in through my signup
+   form.” The agent records the consent evidence in the local SQLite database.
+2. Ask it to list contacts, unsubscribe one, or permanently erase one.
+   Unsubscribed contacts are excluded from future bulk previews; erasing a
+   contact also cancels pending drafts addressed to them.
+3. Ask it to prepare an individual email or a bulk email. The tool shows a
+   preview; bulk previews show masked addresses and include only opted-in
+   contacts. A bulk send is limited to 25 recipients and adds an opt-out
+   instruction.
+4. To send, review the preview and reply in the same conversation with exactly
+   `SEND <confirmation-code>`. The code expires after 10 minutes. A draft is
+   not sent just because it was prepared; you can also ask the agent to cancel
+   it.
+
+Only the separate confirmed send operation contacts the SMTP server. Drafts are
+plain text and do not support attachments. Sent/closed drafts have their
+recipient and body data cleared; unsubscribing clears the contact name and
+consent evidence while retaining the address to avoid accidental re-addition.
+The agent does not read incoming mail or automatically process replies; handle
+opt-out replies by asking it to unsubscribe or erase that contact.
 
 ---
 
@@ -942,7 +1092,7 @@ arrive as messages, and you do not need a domain or open ports.
 
 ### 10.1 Pick a server
 
-You need almost nothing: no GPU, no model weights. 1 vCPU / 1 GB RAM is enough;
+You need almost nothing: no GPU, no local LLM weights. 1 vCPU / 1 GB RAM is enough;
 2 GB gives headroom for Chroma and OS updates.
 
 | Provider | Plan | Approx. cost | Notes |
@@ -1283,6 +1433,19 @@ you add an email or payments tool, put `HumanInTheLoopMiddleware` in front of it
 | Telegram messages cut off | 4,096-char limit | already split at 4,000 |
 | `Address already in use` | old process still running | `sudo lsof -i :8000`, kill it |
 | Caddy certificate fails | DNS not pointing at the VPS | fix `A` record, `sudo systemctl reload caddy` |
+| `Voice is disabled` | `VOICE_ENABLED` is false | set `VOICE_ENABLED=true` in `.env` |
+| Voice dependencies missing | optional voice extras were not installed | run `pip install -r requirements-voice.txt` in the active venv |
+| Microphone/speaker cannot open | device index or OS permission is wrong | run `python -m assistant.interfaces.voice --list-devices`, check OS mic permissions, then set the relevant device index |
+| STT/Piper model download fails | no network, incorrect model ID, or cache path is unavailable | restore network, verify `VOICE_STT_MODEL` / `VOICE_TTS_VOICE`, and check `VOICE_MODEL_DIR` is writable |
+| Telegram voice input is unavailable | optional speech dependencies are missing, or the upload is not a supported voice note | install `requirements-voice.txt`; send a Telegram OGG/Opus voice note and check the Whisper model download |
+| Telegram voice reply is missing | replies are disabled or Piper/Opus encoding failed | set `TELEGRAM_VOICE_REPLIES_ENABLED=true`; check the Piper model and Telegram bot log; the text response is still sent |
+| Push-to-talk key does nothing | keyboard hook is blocked by platform permissions | permit keyboard monitoring for the terminal, or select `VOICE_INPUT_MODE=continuous` |
+| Continuous mode triggers on the assistant's voice | microphone hears speaker playback | use headphones, lower speaker volume, or use push-to-talk |
+| No speech detected | sample format or VAD sensitivity is wrong | use mono 16 kHz input and try `VOICE_VAD_SENSITIVITY=1` |
+| Email says it is not configured | SMTP host or sender address is missing | set `MAIL_SMTP_HOST` and `MAIL_FROM_ADDRESS` in `.env` |
+| SMTP authentication fails | credentials or TLS mode are incorrect | use the provider's SMTP/app password and check port/TLS settings |
+| Bulk email has no recipients | no active opted-in contacts are recorded | add only contacts who explicitly consented |
+| Bulk preview is over the limit | more than 25 subscribed contacts | use a consent-based mailing-list service for larger campaigns |
 
 Debugging order:
 
@@ -1303,7 +1466,7 @@ In order of value per hour:
 2. **A daily briefing cron** — 07:00: weather + calendar + 3 news items, sent to
    Telegram. Use `APScheduler` or a systemd timer hitting `/chat`.
 3. **Email triage (read-only)** — IMAP search, summarise, never send.
-4. **Voice notes** — Telegram voice → Groq Whisper (free tier) → text → agent.
+4. **More voice options** — additional local voices, languages, and platform-specific tuning.
 5. **RAG over your notes** — §8.
 6. **Subagents** — a researcher and a writer, coordinated by the main agent.
 7. **Human-in-the-loop** — approve any tool that writes outside the workspace.
@@ -1340,6 +1503,30 @@ use it.
 | `API_HOST` / `API_PORT` | `127.0.0.1` / `8000` | bind address |
 | `TELEGRAM_BOT_TOKEN` | empty | from @BotFather |
 | `TELEGRAM_ALLOWED_USER_IDS` | empty | comma-separated allowlist |
+| `TELEGRAM_VOICE_REPLIES_ENABLED` | `true` | boolean; send spoken replies to voice notes; incoming voice remains enabled when false |
+| `MAIL_SMTP_HOST` | empty | SMTP submission server |
+| `MAIL_SMTP_PORT` | `587` | SMTP port; use 465 with `MAIL_SMTP_USE_SSL=true` when required |
+| `MAIL_SMTP_USERNAME` / `MAIL_SMTP_PASSWORD` | empty | SMTP authentication, if required |
+| `MAIL_SMTP_USE_SSL` | `false` | implicit TLS; otherwise the client requires STARTTLS |
+| `MAIL_FROM_ADDRESS` | empty | sender address used for mail |
+| `MAIL_FROM_NAME` | `Remonode Assistant` | display name in the From header |
+| `VOICE_ENABLED` | `false` | opt in to the local voice interface |
+| `VOICE_STT_ENGINE` | `faster-whisper` | local speech recognition backend |
+| `VOICE_STT_MODEL` | `base` | Whisper model size; cached under `VOICE_MODEL_DIR` |
+| `VOICE_TTS_ENGINE` | `piper` | local speech synthesis backend |
+| `VOICE_TTS_VOICE` | `en_US-hifi_tts_92-medium` | Piper voice ID; review its model card/license |
+| `VOICE_VAD_ENGINE` | `webrtcvad` | local speech activity detector |
+| `VOICE_LANGUAGE` | `en` | Whisper language code; use `auto` for detection |
+| `VOICE_SAMPLE_RATE` | `16000` | microphone sample rate; accepted: 8000/16000/32000/48000 Hz |
+| `VOICE_VAD_SENSITIVITY` | `2` | WebRTC aggressiveness, 0 (least) to 3 (most) |
+| `VOICE_INPUT_MODE` | `push_to_talk` | `push_to_talk` or `continuous` |
+| `VOICE_PTT_KEY` | `space` | key to hold in push-to-talk mode |
+| `VOICE_INTERRUPTIBLE` | `true` | interrupt current response when speech is detected |
+| `VOICE_DEVICE_INDEX` | system default | optional microphone index; list using `--list-devices` |
+| `VOICE_OUTPUT_DEVICE_INDEX` | system default | optional speaker index; list using `--list-devices` |
+| `VOICE_END_SILENCE_MS` | `700` | silence needed to finalize a continuous-mode turn |
+| `VOICE_MAX_UTTERANCE_SECONDS` | `30` | maximum recording duration per turn |
+| `VOICE_MODEL_DIR` | `DATA_DIR/voice/models` | local cache for Whisper and Piper assets |
 
 ## Appendix B — command cheat sheet
 
@@ -1353,6 +1540,8 @@ cp .env.example .env
 python -m assistant.interfaces.cli
 python -m assistant.interfaces.api
 python -m assistant.interfaces.telegram_bot
+# optional, after installing requirements-voice.txt and enabling VOICE_ENABLED
+python -m assistant.interfaces.voice
 
 # test
 python -m pytest

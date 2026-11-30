@@ -25,6 +25,7 @@ python-dotenv>=1.0
 aiosqlite>=0.22
 tenacity>=9
 rich>=13
+tzdata>=2024.1                  # zoneinfo database (required on Windows)
 
 # Dev
 pytest>=8

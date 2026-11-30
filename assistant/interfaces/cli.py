@@ -1,18 +1,15 @@
 from __future__ import annotations
 
 import threading
-import uuid
 
-from langchain_core.messages import AIMessageChunk
 from langgraph.checkpoint.sqlite import SqliteSaver
 from rich.console import Console
-from rich.markdown import Markdown
 
 from ..config import get_settings
-from ..context import AssistantContext
+from ..conversation import ConversationManager
 from ..db import get_db, init_db
 from ..graph import build_graph
-from ..messages import message_text
+from ..rendering import TerminalRenderer
 
 BANNER = """[bold cyan]{app}[/]
 Model: [green]{model}[/]
@@ -57,9 +54,6 @@ def main() -> None:
             console.print("[dim]Copy .env.example to .env and add a free API key.[/]")
             return
 
-        thread_id = f"cli-{uuid.uuid4().hex[:8]}"
-        config = {"configurable": {"thread_id": thread_id}}
-
         while True:
             try:
                 text = console.input("[bold cyan]you > [/]").strip()
@@ -74,8 +68,7 @@ def main() -> None:
                 console.print(BANNER.format(app=settings.app_name, model=settings.describe_model()))
                 continue
             if text == "/new":
-                thread_id = f"cli-{uuid.uuid4().hex[:8]}"
-                config = {"configurable": {"thread_id": thread_id}}
+                get_db().get_conversation_thread("local-cli", reset=True)
                 console.print("[dim]Started a new conversation.[/]")
                 continue
             if text == "/memories":
@@ -86,28 +79,23 @@ def main() -> None:
                     console.print(f"- [bold]{row['key']}[/]: {row['value']}")
                 continue
 
-            console.print("[bold green]assistant >[/] ", end="")
+            renderer = TerminalRenderer(console)
+            renderer.start()
             try:
-                stream = agent.stream(
-                    {"messages": [{"role": "user", "content": text}]},
-                    config=config,
-                    context=AssistantContext(chat_id="cli"),
-                    stream_mode="messages",
+                manager = ConversationManager(
+                    agent,
+                    thread_id=get_db().get_conversation_thread("local-cli"),
+                    chat_id="cli",
                 )
-                printed = False
-                for chunk, _meta in stream:
-                    if isinstance(chunk, AIMessageChunk):
-                        piece = message_text(chunk)
-                        if piece:
-                            console.print(piece, end="", markup=False, highlight=False)
-                            printed = True
-                console.print()
-                if not printed:
-                    console.print("[dim](no text response)[/]")
+                for piece in manager.stream(text):
+                    renderer.feed(piece)
+                renderer.finish()
             except KeyboardInterrupt:
-                console.print("\n[dim]interrupted[/]")
+                renderer.finish()
+                console.print("[dim]interrupted[/]")
             except Exception as exc:
-                console.print(f"\n[red]error:[/] {type(exc).__name__}: {exc}")
+                renderer.finish()
+                console.print(f"[red]error:[/] {type(exc).__name__}: {exc}")
 
     stop.set()
     console.print("[dim]bye[/]")

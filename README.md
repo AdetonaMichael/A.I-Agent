@@ -1,16 +1,17 @@
 # Remonode Assistant
 
-A personal AI assistant that runs on **free-tier model APIs** — no GPU, no local
-model, no monthly bill.
+A personal AI assistant that runs on **free-tier model APIs** — no GPU or local
+LLM required. Optional speech models run locally.
 
 Built with **Python 3.11+ · LangChain 1.x · LangGraph · SQLite · FastAPI ·
-python-telegram-bot**. Reachable from your terminal, an HTTP API, or Telegram.
+python-telegram-bot**. Reachable from your terminal, local voice, an HTTP API,
+or Telegram.
 It searches the web, remembers facts across restarts, keeps a sandboxed
-workspace, and sets reminders that actually fire.
+workspace, sets reminders that actually fire, and can send reviewed email.
 
 [![Python](https://img.shields.io/badge/python-3.11%2B-blue)](https://www.python.org/)
 [![LangChain](https://img.shields.io/badge/langchain-1.x-1C3C3C)](https://docs.langchain.com/)
-[![Tests](https://img.shields.io/badge/tests-11%20passing-brightgreen)](#testing)
+[![Tests](https://img.shields.io/badge/tests-26%20passing-brightgreen)](#testing)
 [![License](https://img.shields.io/badge/license-add%20one-lightgrey)](#license)
 
 > **New here?** Read **[GUIDE.md](GUIDE.md)** — the full tutorial covering free
@@ -24,15 +25,18 @@ workspace, and sets reminders that actually fire.
   `:free` models. Optional automatic fallback between providers.
 - **Real agent loop** — `create_agent` with tool calling, streaming, and
   conversation persistence via a SQLite checkpointer.
-- **12 built-in tools** — web search, page fetching, long-term memory, file
-  workspace, clock, and reminders.
+- **20 built-in tools** — web search, page fetching, long-term memory, file
+  workspace, clock, reminders, and consent-aware email.
 - **Safe by default** — SSRF guard on URL fetching, path-traversal guard on
-  files, model/tool call limits, prompt-injection instructions.
-- **Three interfaces, one agent** — CLI, FastAPI (with SSE streaming and bearer
+  files, model/tool call limits, opt-in and confirmation gates for email, and
+  prompt-injection instructions.
+- **Three text interfaces, one agent** — CLI, FastAPI (with SSE streaming and bearer
   auth), Telegram bot with a user allowlist.
+- **Optional voice** — local CLI speech recognition/synthesis and Telegram
+  voice-note input with optional spoken replies; no voice API key.
 - **Deploy-ready** — Dockerfile, docker-compose, hardened systemd units, Caddy
   HTTPS config, backup instructions.
-- **Tested offline** — 11 tests, no API key or network required.
+- **Tested offline** — no API key or network required.
 
 ---
 
@@ -103,6 +107,9 @@ venv\Scripts\activate           # Windows
 # 2. Install dependencies
 pip install -r requirements.txt
 
+# Optional: install local and Telegram voice-note support
+pip install -r requirements-voice.txt
+
 # 3. Create your config
 copy .env.example .env          # Windows
 # cp .env.example .env          # Linux / macOS
@@ -123,7 +130,7 @@ TIMEZONE=Africa/Lagos
 Verify the setup without spending quota:
 
 ```bash
-python -m pytest        # 11 passed
+python -m pytest        # 26 passed
 ```
 
 ---
@@ -166,6 +173,25 @@ All settings live in `.env`. The most useful ones:
 | `API_HOST` / `API_PORT` | `127.0.0.1` / `8000` | bind address |
 | `TELEGRAM_BOT_TOKEN` | empty | from @BotFather |
 | `TELEGRAM_ALLOWED_USER_IDS` | empty | comma-separated allowlist |
+| `TELEGRAM_VOICE_REPLIES_ENABLED` | `true` | boolean; send a spoken voice note after a voice-note request; text replies remain enabled |
+| `MAIL_SMTP_HOST` / `MAIL_SMTP_PORT` | empty / `587` | TLS-enabled outgoing mail server |
+| `MAIL_SMTP_USERNAME` / `MAIL_SMTP_PASSWORD` | empty | SMTP login, if required by the provider |
+| `MAIL_SMTP_USE_SSL` | `false` | set `true` for implicit TLS, commonly port 465 |
+| `MAIL_FROM_ADDRESS` / `MAIL_FROM_NAME` | empty / `Remonode Assistant` | sender identity |
+| `VOICE_ENABLED` | `false` | opt in to the local voice interface |
+| `VOICE_STT_ENGINE` / `VOICE_STT_MODEL` | `faster-whisper` / `base` | offline transcription backend/model |
+| `VOICE_TTS_ENGINE` / `VOICE_TTS_VOICE` | `piper` / `en_US-hifi_tts_92-medium` | offline speech backend/voice |
+| `VOICE_VAD_ENGINE` | `webrtcvad` | local speech start/end detection |
+| `VOICE_LANGUAGE` | `en` | STT language code; `auto` enables detection |
+| `VOICE_SAMPLE_RATE` | `16000` | microphone sample rate in Hz |
+| `VOICE_VAD_SENSITIVITY` | `2` | VAD aggressiveness, 0–3 |
+| `VOICE_INPUT_MODE` | `push_to_talk` | `push_to_talk` or `continuous` |
+| `VOICE_PTT_KEY` | `space` | hold key used in push-to-talk mode |
+| `VOICE_INTERRUPTIBLE` | `true` | allow speech to interrupt a reply |
+| `VOICE_DEVICE_INDEX` / `VOICE_OUTPUT_DEVICE_INDEX` | system default | optional input/output device indexes |
+| `VOICE_END_SILENCE_MS` | `700` | silence duration that ends an utterance |
+| `VOICE_MAX_UTTERANCE_SECONDS` | `30` | maximum recording length per turn |
+| `VOICE_MODEL_DIR` | `DATA_DIR/voice/models` | local cache for voice model files |
 
 Full reference: [GUIDE.md → Appendix A](GUIDE.md#appendix-a--env-reference).
 
@@ -181,6 +207,31 @@ python -m assistant.interfaces.cli
 
 Commands: `/new` (fresh conversation), `/memories` (show saved notes),
 `/help`, `/exit`. Tokens stream as the agent works.
+
+### Local voice
+
+Voice is a separate, optional local interface. Install its extra dependencies,
+set `VOICE_ENABLED=true` in `.env`, then run:
+
+```bash
+python -m assistant.interfaces.voice --list-devices
+python -m assistant.interfaces.voice
+```
+
+Default mode is push-to-talk: hold Space while speaking. Set
+`VOICE_INPUT_MODE=continuous` for VAD-controlled listening. The voice models
+run locally after their first download; the recognized text is sent to the
+agent’s existing configured LLM provider. CLI text and voice modes share the
+same saved conversation thread; `/new` in the text CLI starts a new thread for
+both modes.
+
+The Telegram bot also accepts voice notes. Install `requirements-voice.txt` to
+enable local Whisper transcription and Piper voice replies; no voice API key is
+needed. Telegram always sends the normal text response, and
+`TELEGRAM_VOICE_REPLIES_ENABLED=false` disables only the additional spoken
+reply, not incoming voice-note support. `VOICE_ENABLED` controls only the local
+microphone interface. See [GUIDE.md → §9.3](GUIDE.md#93-telegram) and
+[§9.4](GUIDE.md#94-local-voice) for setup and troubleshooting.
 
 ### HTTP API
 
@@ -221,6 +272,23 @@ Create the bot with **@BotFather**, get your numeric id from **@userinfobot** (o
 send `/id` to your bot). One process per token — two pollers cause a `Conflict`
 error.
 
+### Email
+
+Configure the `MAIL_*` SMTP values in `.env`; the mail tool requires TLS and a
+valid sender address. For SMTP submission on port 587, leave
+`MAIL_SMTP_USE_SSL=false`; for implicit TLS on port 465, set it to `true`.
+Provider credentials may be required. Do not put an account's regular password
+in `.env`; use the provider's recommended app password or SMTP credential.
+
+In chat, add a contact only after they explicitly opted in, then prepare an
+individual or bulk email. The agent shows a preview and asks you to send a
+short-lived confirmation code in a separate message before delivery. Bulk
+messages use only opted-in contacts, are limited to 25 recipients per send, and
+include an opt-out instruction. You can list, unsubscribe, or permanently erase
+contacts through the agent. Drafts are plain text and scoped to the conversation
+that created them.
+See [GUIDE.md → Email](GUIDE.md#95-email) for setup examples.
+
 ---
 
 ## Project structure
@@ -231,20 +299,33 @@ assistant/
 ├── models.py            provider construction + fallback chain
 ├── graph.py             create_agent + middleware
 ├── prompts.py           system prompt
-├── db.py                SQLite: memories, reminders
+├── db.py                SQLite: memories, reminders, email consent and drafts
 ├── context.py           per-chat context passed to tools
 ├── messages.py          safe text extraction from message content
+├── conversation.py      shared streamed conversation manager
+├── rendering.py         independent live Markdown terminal renderer
 ├── reminders.py         background delivery loop
+├── voice/
+│   ├── audio.py         optional microphone and speaker I/O
+│   ├── stt.py           local faster-whisper transcription
+│   ├── tts.py           local Piper synthesis
+│   ├── normalizer.py    Markdown-aware speech text normalization
+│   ├── output.py        streaming speech and OGG/Opus encoding
+│   ├── vad.py           WebRTC speech segmentation
+│   └── session.py       voice turn and interruption handling
 ├── tools/
 │   ├── web.py           web_search, fetch_url (SSRF guard)
 │   ├── notes.py         remember, recall, forget
 │   ├── files.py         read/write/list (workspace sandbox)
 │   ├── time_tools.py    current_time
-│   └── reminders.py     create/list/cancel reminder
+│   ├── reminders.py     create/list/cancel reminder
+│   └── email.py         consent-aware SMTP email tools
 └── interfaces/
     ├── cli.py           Rich terminal chat
     ├── api.py           FastAPI + SSE + bearer auth
-    └── telegram_bot.py  Telegram bot + reminder delivery
+    ├── telegram_bot.py  Telegram bot + reminder delivery
+    └── voice.py         optional local voice CLI
+requirements-voice.txt   optional voice-only dependencies
 deploy/                  systemd units + Caddyfile
 tests/                   offline test suite
 Dockerfile               production image
@@ -282,7 +363,9 @@ python -m pytest
 The suite uses a fake chat model, so it needs **no API key and no network**. It
 covers the graph, a real tool-call round trip through `ToolRuntime`, the async
 SQLite checkpointer, memory, reminders, time parsing, the filesystem sandbox,
-and the HTTP API with and without auth.
+and the HTTP API with and without auth. Voice/Telegram tests use fake agents
+and speech models (plus an optional in-memory OGG/Opus round-trip); they need
+no microphone or downloaded models.
 
 ---
 
@@ -341,6 +424,12 @@ More: [GUIDE.md → chapter 12](GUIDE.md#12-security).
 | Agent answers but never uses tools | model lacks tool calling — use `gpt-oss-120b` or `gemini-2.5-flash` |
 | `database is locked` | run one API replica; SQLite is single-writer |
 | Reminder never fires | the API/Telegram/CLI process must stay running |
+| Voice says it is disabled | set `VOICE_ENABLED=true` in `.env` |
+| Voice cannot find a microphone/speaker | run `python -m assistant.interfaces.voice --list-devices`; check OS permissions and device indexes |
+| Voice dependency/model download fails | install `requirements-voice.txt`; retry with internet access or verify the model/voice ID |
+| Telegram voice note cannot be transcribed | install `requirements-voice.txt`; use a Telegram voice note and check the local Whisper model download |
+| Telegram sends text but no voice note | set `TELEGRAM_VOICE_REPLIES_ENABLED=true`; check Piper model download and the bot log |
+| Continuous mode interrupts itself | use headphones or switch to push-to-talk to reduce speaker echo |
 | `Conflict: terminated by other getUpdates` | two bot processes share the token |
 | `python3` opens Microsoft Store (Windows) | use `python` or `py` |
 
@@ -352,7 +441,6 @@ Full table: [GUIDE.md → chapter 13](GUIDE.md#13-troubleshooting).
 
 - [ ] Calendar tool + 07:00 daily briefing
 - [ ] Read-only email triage
-- [ ] Telegram voice notes via Whisper
 - [ ] RAG over personal documents
 - [ ] Subagents (researcher + writer)
 - [ ] Human-in-the-loop approval for write tools

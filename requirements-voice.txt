@@ -1,0 +1,8 @@
+# Optional local voice and Telegram voice-note support; install for either.
+faster-whisper>=1.2,<2
+piper-tts>=1.8,<2
+webrtcvad-wheels>=2.0.14,<3
+sounddevice>=0.5,<1
+pynput>=1.8,<2
+numpy>=2,<3
+av>=14,<20
