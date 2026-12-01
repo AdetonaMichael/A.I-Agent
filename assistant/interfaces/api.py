@@ -16,6 +16,7 @@ from ..context import AssistantContext
 from ..db import get_db, init_db
 from ..graph import build_graph
 from ..messages import message_text
+from ..tools.browser import close_browser_sessions
 
 settings = get_settings()
 
@@ -31,6 +32,7 @@ async def lifespan(app: FastAPI):
             yield
         finally:
             app.state.ready = False
+            await asyncio.to_thread(close_browser_sessions)
 
 
 app = FastAPI(title=settings.app_name, version="1.0.0", lifespan=lifespan)

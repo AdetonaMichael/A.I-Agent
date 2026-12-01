@@ -233,8 +233,12 @@ def add_email_contact(
 
 
 @tool
-def list_email_contacts() -> str:
-    """List locally stored email contacts, showing masked addresses and subscription status."""
+def list_email_contacts(request: str = "") -> str:
+    """List locally stored email contacts, showing masked addresses and subscription status.
+
+    Args:
+        request: Compatibility field; leave empty.
+    """
     contacts = get_db().list_email_contacts(subscribed_only=False)
     if not contacts:
         return "No email contacts are stored."

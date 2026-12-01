@@ -174,6 +174,8 @@ All settings live in `.env`. The most useful ones:
 | `TELEGRAM_BOT_TOKEN` | empty | from @BotFather |
 | `TELEGRAM_ALLOWED_USER_IDS` | empty | comma-separated allowlist |
 | `TELEGRAM_VOICE_REPLIES_ENABLED` | `true` | boolean; send a spoken voice note after a voice-note request; text replies remain enabled |
+| `BROWSER_ENABLED` | `false` | opt in to visible, allowlisted browser control |
+| `BROWSER_ALLOWED_DOMAINS` | `localhost,127.0.0.1,::1` | comma-separated exact hostnames; owner can dynamically add/remove hosts |
 | `MAIL_SMTP_HOST` / `MAIL_SMTP_PORT` | empty / `587` | TLS-enabled outgoing mail server |
 | `MAIL_SMTP_USERNAME` / `MAIL_SMTP_PASSWORD` | empty | SMTP login, if required by the provider |
 | `MAIL_SMTP_USE_SSL` | `false` | set `true` for implicit TLS, commonly port 465 |
@@ -232,6 +234,32 @@ needed. Telegram always sends the normal text response, and
 reply, not incoming voice-note support. `VOICE_ENABLED` controls only the local
 microphone interface. See [GUIDE.md → §9.3](GUIDE.md#93-telegram) and
 [§9.4](GUIDE.md#94-local-voice) for setup and troubleshooting.
+
+### Browser control
+
+Browser control is disabled by default. Install the optional dependency and
+Chromium, then enable it in `.env`:
+
+```powershell
+python -m pip install -r requirements-browser.txt
+python -m playwright install chromium
+```
+
+```dotenv
+BROWSER_ENABLED=true
+BROWSER_ALLOWED_DOMAINS=localhost,127.0.0.1,::1
+```
+
+Ask the agent to list the browser allowlist, then open an approved HTTPS site.
+The owner can dynamically allow an exact hostname by sending `BROWSER ALLOW
+example.com` and remove it with `BROWSER REMOVE example.com`. Browser control
+runs in a visible window on the machine running the agent; passwords, MFA, and
+payment details must be entered directly by the owner there. The agent can
+inspect pages, fill ordinary text fields, and choose labelled select options.
+Button, checkbox, and high-impact link actions require an independent
+confirmation after you review the page. Wildcards, arbitrary
+scripts, downloads, and automated CAPTCHA/MFA bypass are not supported. See
+[GUIDE.md → §9.6](GUIDE.md#96-browser-control) for safeguards and usage.
 
 ### HTTP API
 
@@ -319,13 +347,15 @@ assistant/
 │   ├── files.py         read/write/list (workspace sandbox)
 │   ├── time_tools.py    current_time
 │   ├── reminders.py     create/list/cancel reminder
-│   └── email.py         consent-aware SMTP email tools
+│   ├── email.py          consent-aware SMTP email tools
+│   └── browser.py        optional allowlisted Playwright control
 └── interfaces/
     ├── cli.py           Rich terminal chat
     ├── api.py           FastAPI + SSE + bearer auth
     ├── telegram_bot.py  Telegram bot + reminder delivery
     └── voice.py         optional local voice CLI
 requirements-voice.txt   optional voice-only dependencies
+requirements-browser.txt optional browser automation dependency
 deploy/                  systemd units + Caddyfile
 tests/                   offline test suite
 Dockerfile               production image

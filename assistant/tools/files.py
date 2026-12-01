@@ -16,8 +16,12 @@ def _safe_path(name: str) -> Path:
 
 
 @tool
-def list_files() -> str:
-    """List files in the assistant's scratch workspace."""
+def list_files(request: str = "") -> str:
+    """List files in the assistant's scratch workspace.
+
+    Args:
+        request: Compatibility field; leave empty.
+    """
     root = get_settings().workspace.resolve()
     root.mkdir(parents=True, exist_ok=True)
     entries = sorted(p for p in root.rglob("*") if p.is_file())

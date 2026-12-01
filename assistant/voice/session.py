@@ -13,6 +13,7 @@ from ..conversation import ConversationManager
 from ..db import get_db, init_db
 from ..graph import build_graph
 from ..rendering import TerminalRenderer
+from ..tools.browser import close_browser_sessions
 from .audio import AudioIO
 from .output import StreamingSpeechRenderer
 from .stt import WhisperRecognizer
@@ -277,3 +278,4 @@ async def run_voice_session(settings: Settings) -> None:
                 ptt.close()
             if audio is not None:
                 audio.close()
+            await asyncio.to_thread(close_browser_sessions)

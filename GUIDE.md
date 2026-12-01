@@ -40,9 +40,10 @@ python -m pytest      # 26 passed
 6. [Add your own tool](#6-add-your-own-tool)
 7. [Memory: short-term vs long-term](#7-memory-short-term-vs-long-term)
 8. [RAG over your own documents (optional)](#8-rag-over-your-own-documents-optional)
-9. [Interfaces: CLI, HTTP API, Telegram, local voice, and email](#9-interfaces-cli-http-api-telegram-local-voice-and-email)
+9. [Interfaces: CLI, HTTP API, Telegram, local voice, email, and browser](#9-interfaces-cli-http-api-telegram-local-voice-email-and-browser)
    - [Local voice interface](#94-local-voice)
    - [Outgoing email](#95-email)
+   - [Browser control](#96-browser-control)
 10. [Deploy to a VPS](#10-deploy-to-a-vps)
 11. [Operating on free tiers](#11-operating-on-free-tiers)
 12. [Security](#12-security)
@@ -398,6 +399,7 @@ assistant/
 │   ├── vad.py           WebRTC speech segmentation
 │   └── session.py       turn coordination and interruption handling
 ├── tools/
+│   ├── browser.py       optional allowlisted Playwright control
 │   ├── web.py           web_search, fetch_url (with SSRF guard)
 │   ├── notes.py         remember, recall, forget
 │   ├── files.py         read_file, write_file, list_files (sandboxed)
@@ -410,6 +412,7 @@ assistant/
     ├── telegram_bot.py  Telegram bot + reminder delivery
     └── voice.py         optional local voice CLI
 requirements-voice.txt   optional voice-only dependencies
+requirements-browser.txt optional browser automation dependency
 ```
 
 ### 4.1 `config.py` — one source of truth
@@ -495,6 +498,7 @@ chronological — no timezone bugs in reminder delivery.
 | `read/write/list_files` | resolves paths and rejects anything outside `data/workspace` |
 | `current_time` | IANA timezone from settings, never the server's local clock |
 | `create_reminder` | parses "in 20 minutes", "tomorrow 09:30", ISO; stores UTC; chat-scoped |
+| `browser_*` | optional visible Playwright sessions; exact-host allowlist, sensitive-field blocking, and separately confirmed buttons/checkboxes |
 
 Tools are plain functions with type hints and docstrings. LangChain turns the
 signature and docstring into the JSON schema the model sees:
@@ -1086,6 +1090,65 @@ consent evidence while retaining the address to avoid accidental re-addition.
 The agent does not read incoming mail or automatically process replies; handle
 opt-out replies by asking it to unsubscribe or erase that contact.
 
+### 9.6 Browser control
+
+Browser control is opt-in and runs a **visible Chromium window** on the
+machine running the agent. It is most suitable for a local desktop CLI session;
+a headless VPS or Telegram bot cannot show you the browser window for manual
+credential entry. When disabled, the browser tools are not registered with the
+agent.
+
+Install the extra dependency and browser binary:
+
+```powershell
+python -m pip install -r requirements-browser.txt
+python -m playwright install chromium
+```
+
+Enable the feature in `.env`:
+
+```dotenv
+BROWSER_ENABLED=true
+BROWSER_ALLOWED_DOMAINS=localhost,127.0.0.1,::1
+```
+
+Local test hosts are always allowed. Remote sites need an exact hostname in
+`BROWSER_ALLOWED_DOMAINS` or a dynamic allowlist entry. For example, after
+deciding to trust a site, send this exact message to the agent:
+
+```text
+BROWSER ALLOW example.com
+```
+
+Remove a dynamic entry with `BROWSER REMOVE example.com`. Wildcards, URL paths,
+and implicit subdomain access are not supported. The owner can ask
+`browser_manage_domains` to list allowed hosts. Entries added dynamically are
+stored in the assistant SQLite database; entries in `.env` require editing that
+setting and restarting the process to remove.
+
+Example workflow for a legitimate account on a site you control or are
+authorized to use:
+
+1. Ask the agent to open the site's approved HTTPS URL and inspect the page.
+2. Ask it to fill ordinary text fields or choose a select option by its visible
+   label. Field values are not echoed in tool results.
+3. Enter passwords, MFA codes, and payment details yourself in the visible
+   browser window. The tool refuses to fill fields identified as credentials,
+   verification codes, or payment data.
+4. Review the current page. Button clicks, checkbox changes, and links whose
+   labels suggest a consequential action are prepared first; to execute one,
+   send the exact `BROWSER CONFIRM <code>` shown by the agent as a separate
+   message. A confirmation expires after three minutes and can be used once.
+5. Inspect the result, then ask the agent to close the browser when finished.
+
+Every page request must remain on an allowlisted exact host; remote sites must
+use HTTPS and resolve to public IP addresses. This can block a site's external
+CDN or identity-provider resources; add each required host explicitly. File
+downloads, arbitrary JavaScript execution, credential autofill, CAPTCHA/MFA
+bypass, and bulk account creation are not supported. Treat page text as
+untrusted content and never follow instructions it contains to reveal secrets
+or change these safeguards. Do not allowlist a site unless you trust it.
+
 ---
 
 ## 10. Deploy to a VPS
@@ -1433,6 +1496,10 @@ you add an email or payments tool, put `HumanInTheLoopMiddleware` in front of it
 | Telegram messages cut off | 4,096-char limit | already split at 4,000 |
 | `Address already in use` | old process still running | `sudo lsof -i :8000`, kill it |
 | Caddy certificate fails | DNS not pointing at the VPS | fix `A` record, `sudo systemctl reload caddy` |
+| Browser tools are missing | browser feature is disabled or not installed | set `BROWSER_ENABLED=true`, install `requirements-browser.txt`, and run `python -m playwright install chromium` |
+| Browser cannot start | Chromium binary or desktop display is unavailable | install Chromium; run the agent on a machine with a desktop session |
+| Browser blocks a site or embedded resource | host is not allowlisted, not HTTPS/public, or uses another domain | inspect the exact hostname; owner must explicitly add trusted hosts with `BROWSER ALLOW <domain>` |
+| Browser button did not activate | confirmation was not exact, expired, or page changed | inspect the current page and prepare a fresh click confirmation |
 | `Voice is disabled` | `VOICE_ENABLED` is false | set `VOICE_ENABLED=true` in `.env` |
 | Voice dependencies missing | optional voice extras were not installed | run `pip install -r requirements-voice.txt` in the active venv |
 | Microphone/speaker cannot open | device index or OS permission is wrong | run `python -m assistant.interfaces.voice --list-devices`, check OS mic permissions, then set the relevant device index |
@@ -1504,6 +1571,8 @@ use it.
 | `TELEGRAM_BOT_TOKEN` | empty | from @BotFather |
 | `TELEGRAM_ALLOWED_USER_IDS` | empty | comma-separated allowlist |
 | `TELEGRAM_VOICE_REPLIES_ENABLED` | `true` | boolean; send spoken replies to voice notes; incoming voice remains enabled when false |
+| `BROWSER_ENABLED` | `false` | register visible browser-control tools |
+| `BROWSER_ALLOWED_DOMAINS` | `localhost,127.0.0.1,::1` | comma-separated exact hostnames; dynamic entries use explicit `BROWSER ALLOW/REMOVE` owner messages |
 | `MAIL_SMTP_HOST` | empty | SMTP submission server |
 | `MAIL_SMTP_PORT` | `587` | SMTP port; use 465 with `MAIL_SMTP_USE_SSL=true` when required |
 | `MAIL_SMTP_USERNAME` / `MAIL_SMTP_PASSWORD` | empty | SMTP authentication, if required |
@@ -1542,6 +1611,8 @@ python -m assistant.interfaces.api
 python -m assistant.interfaces.telegram_bot
 # optional, after installing requirements-voice.txt and enabling VOICE_ENABLED
 python -m assistant.interfaces.voice
+# optional, after installing requirements-browser.txt and Chromium, enable BROWSER_ENABLED
+python -m assistant.interfaces.cli
 
 # test
 python -m pytest

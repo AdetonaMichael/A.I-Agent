@@ -111,6 +111,60 @@ def test_tool_call_loop_uses_context(tmp_path, monkeypatch) -> None:
     assert db.recall("home_city")[0]["value"] == "Lagos"
 
 
+def test_zero_argument_tools_have_groq_compatible_input_schemas() -> None:
+    from assistant.tools import ALL_TOOLS
+
+    tools = {tool.name: tool for tool in ALL_TOOLS}
+    for name in ("current_time", "list_files", "list_reminders", "list_email_contacts"):
+        schema = tools[name].tool_call_schema
+        assert set(schema.model_fields) == {"request"}
+        assert not schema.model_fields["request"].is_required()
+
+
+def test_reminder_tool_call_accepts_provider_compatibility_argument(
+    tmp_path, monkeypatch
+) -> None:
+    db = Database(tmp_path / "reminders.db")
+    db.add_reminder(
+        "test",
+        "Deploy the assistant",
+        datetime(2026, 12, 1, 9, 0, tzinfo=timezone.utc),
+    )
+    monkeypatch.setattr("assistant.tools.reminders.get_db", lambda: db)
+    monkeypatch.setattr(
+        "assistant.tools.reminders.get_settings", lambda: make_settings(tmp_path)
+    )
+    model = ScriptedModel(
+        responses=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "list_reminders",
+                        "args": {"request": ""},
+                        "id": "list-reminders",
+                    }
+                ],
+            ),
+            AIMessage(content="The reminder is scheduled for 2026-12-01 at 09:00."),
+        ]
+    )
+    agent = build_graph(
+        settings=make_settings(tmp_path),
+        model=model,
+        checkpointer=InMemorySaver(),
+    )
+
+    result = agent.invoke(
+        {"messages": [{"role": "user", "content": "list my reminders"}]},
+        config={"configurable": {"thread_id": "reminder-test"}},
+        context=AssistantContext(chat_id="test"),
+    )
+
+    tool_result = next(message for message in result["messages"] if message.type == "tool")
+    assert "2026-12-01 09:00 - Deploy the assistant" in tool_result.content
+
+
 def test_async_graph_with_sqlite_checkpointer(tmp_path) -> None:
     from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 

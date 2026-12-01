@@ -17,11 +17,14 @@ def _tz() -> ZoneInfo:
 
 
 @tool
-def current_time() -> str:
+def current_time(request: str = "") -> str:
     """Return the user's current local date and time, including the timezone.
 
     Use this whenever the answer depends on "now" (today, tomorrow, deadlines,
     how long ago something happened). Never guess the current date.
+
+    Args:
+        request: Compatibility field; leave empty.
     """
     now = datetime.now(_tz())
     return now.strftime("%A, %d %B %Y at %H:%M:%S %Z (UTC%z)")

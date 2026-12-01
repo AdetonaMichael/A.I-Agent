@@ -131,8 +131,14 @@ def create_reminder(when: str, text: str, runtime: ToolRuntime[AssistantContext]
 
 
 @tool
-def list_reminders(runtime: ToolRuntime[AssistantContext]) -> str:
-    """List the user's reminders (pending and already delivered)."""
+def list_reminders(
+    runtime: ToolRuntime[AssistantContext], request: str = ""
+) -> str:
+    """List the user's reminders (pending and already delivered).
+
+    Args:
+        request: Compatibility field; leave empty.
+    """
     rows = get_db().list_reminders(_chat_id(runtime))
     if not rows:
         return "No reminders."

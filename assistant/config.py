@@ -43,6 +43,8 @@ class Settings(BaseSettings):
     telegram_bot_token: str | None = None
     telegram_allowed_user_ids: str = ""
     telegram_voice_replies_enabled: bool = True
+    browser_enabled: bool = False
+    browser_allowed_domains: str = "localhost,127.0.0.1,::1"
 
     # --- optional outgoing email -------------------------------------------
     mail_smtp_host: str | None = None

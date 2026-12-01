@@ -25,6 +25,7 @@ from ..conversation import ConversationManager
 from ..db import get_db, init_db
 from ..graph import build_graph
 from ..reminders import ReminderRunner
+from ..tools.browser import close_browser_sessions
 from ..voice import VoiceError
 from ..voice.normalizer import SpeechTextNormalizer
 from ..voice.output import combine_audio_payloads, encode_ogg_opus
@@ -342,6 +343,7 @@ async def _run() -> None:
             await application.updater.stop()
             await application.stop()
             await application.shutdown()
+            await asyncio.to_thread(close_browser_sessions)
 
 
 def main() -> None:

@@ -42,6 +42,11 @@ CREATE TABLE IF NOT EXISTS conversation_threads (
     updated_at  TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS browser_allowed_domains (
+    domain     TEXT PRIMARY KEY COLLATE NOCASE,
+    created_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS email_contacts (
     email            TEXT PRIMARY KEY COLLATE NOCASE,
     name             TEXT NOT NULL DEFAULT '',
@@ -171,6 +176,30 @@ class Database:
                 (normalized_key, thread_id, iso(utcnow())),
             )
             return thread_id
+
+    def list_browser_domains(self) -> list[str]:
+        with self._lock, closing(self._connect()) as conn:
+            rows = conn.execute(
+                "SELECT domain FROM browser_allowed_domains ORDER BY domain COLLATE NOCASE"
+            ).fetchall()
+        return [str(row["domain"]) for row in rows]
+
+    def add_browser_domain(self, domain: str) -> bool:
+        with self._lock, closing(self._connect()) as conn, conn:
+            cursor = conn.execute(
+                "INSERT OR IGNORE INTO browser_allowed_domains (domain, created_at) "
+                "VALUES (?, ?)",
+                (domain, iso(utcnow())),
+            )
+            return cursor.rowcount == 1
+
+    def remove_browser_domain(self, domain: str) -> bool:
+        with self._lock, closing(self._connect()) as conn, conn:
+            cursor = conn.execute(
+                "DELETE FROM browser_allowed_domains WHERE domain = ?",
+                (domain,),
+            )
+            return cursor.rowcount == 1
 
     # -------------------------------------------------------------- reminders
     def add_reminder(self, chat_id: str, text: str, due_at: datetime) -> int:

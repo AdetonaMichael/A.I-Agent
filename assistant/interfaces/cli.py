@@ -10,6 +10,7 @@ from ..conversation import ConversationManager
 from ..db import get_db, init_db
 from ..graph import build_graph
 from ..rendering import TerminalRenderer
+from ..tools.browser import close_browser_sessions
 
 BANNER = """[bold cyan]{app}[/]
 Model: [green]{model}[/]
@@ -97,6 +98,7 @@ def main() -> None:
                 renderer.finish()
                 console.print(f"[red]error:[/] {type(exc).__name__}: {exc}")
 
+    close_browser_sessions()
     stop.set()
     console.print("[dim]bye[/]")
 
