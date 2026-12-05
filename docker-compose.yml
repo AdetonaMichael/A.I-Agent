@@ -1,3 +1,9 @@
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   api:
     build: .
@@ -10,9 +16,10 @@ services:
     volumes:
       - ./data:/app/data
     ports:
-      # Bound to localhost only - Caddy/nginx exposes it with HTTPS.
+      # Bound to localhost only - nginx/Caddy exposes it with HTTPS.
       - "127.0.0.1:8000:8000"
     restart: unless-stopped
+    logging: *default-logging
 
   telegram:
     build: .
@@ -26,3 +33,7 @@ services:
     depends_on:
       - api
     restart: unless-stopped
+    # The image's HTTP healthcheck only applies to the API service.
+    healthcheck:
+      disable: true
+    logging: *default-logging

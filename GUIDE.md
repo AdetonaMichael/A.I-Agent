@@ -152,7 +152,7 @@ the source of truth.
 | Provider | Free limits (approx.) | Good models | Card needed? | Best for |
 |---|---|---|---|---|
 | **Groq** | 30 req/min · **1,000 req/day** · 8K tokens/min · 200K tokens/day | `openai/gpt-oss-120b`, `openai/gpt-oss-20b`, `qwen/qwen3.8-27b` | No | Fast agent loops, tool calling |
-| **Google Gemini** | free tier per model; roughly 5–15 req/min and 250–1,500 req/day (Flash-Lite is the most generous) | `gemini-2.5-flash`, `gemini-2.5-flash-lite` | No | Long documents, 1M-token context |
+| **Google Gemini** | free tier per model; roughly 5–15 req/min and 250–1,500 req/day (Flash-Lite is the most generous) | `gemini-3.5-flash`, `gemini-3.1-flash-lite` | No | Long documents, 1M-token context |
 | **OpenRouter** | 20 req/min · **50 req/day** on `:free` models (1,000/day after a one-time $10 top-up) | any model tagged `:free` | No | Variety, backup provider |
 | Cerebras | free tier, very fast inference | Llama / Qwen family | No | Speed experiments |
 | GitHub Models | free with a GitHub account, low rate limits | GPT-class, Llama, Mistral | No | Prototyping |
@@ -194,7 +194,7 @@ python -c "from assistant.models import build_model_chain; from assistant.config
 
 ```dotenv
 LLM_PROVIDER=google_genai
-LLM_MODEL=gemini-2.5-flash
+LLM_MODEL=gemini-3.5-flash
 GOOGLE_API_KEY=AIzaSyxxxxxxxxxxxxxxxx
 ```
 
@@ -244,7 +244,7 @@ inside the same agent loop (not a restart).
 ```dotenv
 LLM_PROVIDER=groq
 LLM_MODEL=openai/gpt-oss-120b
-LLM_FALLBACKS=google_genai:gemini-2.5-flash,openrouter:vendor/model:free
+LLM_FALLBACKS=google_genai:gemini-3.5-flash,openrouter:vendor/model:free
 ```
 
 This is implemented with `ModelFallbackMiddleware` in `assistant/graph.py`:
@@ -266,10 +266,17 @@ a clear message instead of at 3am.
    typical request costs. Tool-heavy requests are 3–6 calls.
 2. **8K tokens/minute is the real Groq limit**, not requests. A 12,000-character
    web page is ~3,000 tokens. Two of those plus history blows the minute budget.
-   This project truncates pages at `MAX_FETCH_CHARS=12000`.
+   This project truncates pages at `MAX_FETCH_CHARS=12000`. The fixed
+   prompt-plus-tools overhead alone is roughly 2,300 tokens, and a tool-using turn
+   makes several model calls, so Groq's 8K TPM tier cannot carry a long thread.
+   Put a larger-budget provider first in `LLM_PROVIDER` and Groq in
+   `LLM_FALLBACKS`, or keep Groq for short, single-call tasks.
 3. **Keep `MAX_OUTPUT_TOKENS` low** (1,024–2,048). You rarely need more, and it
    protects your token/minute budget.
-4. **Summarise long chats.** `SummarizationMiddleware` compresses at 60 messages.
+4. **Summarise long chats by tokens, not messages.** `SummarizationMiddleware`
+   triggers at 4,000 tokens and keeps ~1,200. A message-count trigger is unsafe:
+   a few large tool results can exceed the provider's request limit long before
+   the message count is reached, and every later turn then fails with a 413.
 5. **Never put secrets in prompts.** Free tiers may reserve the right to use
    inputs for service improvement. Check each provider's data policy.
 6. **One provider per task.** Don't round-robin requests across providers; you
@@ -948,6 +955,61 @@ curl -s "http://127.0.0.1:8000/notifications?chat_id=me" \
 `API_TOKEN` empty = no auth. On a public VPS, always set it, and bind uvicorn to
 `127.0.0.1` behind Caddy.
 
+#### Connect to Acceding Titans MCP
+
+The agent can load the Laravel MCP server's tools automatically at startup.
+For local development on the same Windows machine, start the Laravel project
+from `C:\Users\ADMIN\Herd\BusinessAndBirthdayV1` in one PowerShell window:
+
+```powershell
+php artisan serve --host=127.0.0.1 --port=8001
+```
+
+Create a dedicated Sanctum token for the intended local member account from a
+second PowerShell window in the Laravel project directory. Replace the email
+with an account in that project's local database:
+
+```powershell
+php artisan tinker --execute='$member = \App\Models\User::where("email", "MEMBER_EMAIL")->firstOrFail(); echo $member->createToken("local-ai-agent")->plainTextToken, PHP_EOL;'
+```
+
+The command prints the token once. Copy it into the agent project's local
+`.env`; do not paste it into chat or commit it:
+
+```dotenv
+ACCEEDING_TITANS_MCP_URL=http://127.0.0.1:8001/mcp/acceding-titans
+ACCEEDING_TITANS_MCP_TOKEN=<token-printed-by-tinker>
+```
+
+Start or restart the agent after changing `.env`; it discovers MCP tools during
+startup. To verify the connection, start its API:
+
+```powershell
+python -m assistant.interfaces.api
+```
+
+In another terminal, check the health response:
+
+```powershell
+curl.exe -s http://127.0.0.1:8000/health
+```
+
+`mcp_tools` should be greater than zero and `mcp_error` should be null. You can
+also start the CLI with `python -m assistant.interfaces.cli`. Keep the Laravel
+server running while using the agent. This loopback URL is for an agent
+running natively on Windows; inside Docker, `127.0.0.1` refers to the
+container.
+
+For remote deployments, use an HTTPS URL and keep the token in `.env` or a
+deployment secret manager. Revoke the token when the integration is no longer
+needed. Leave both settings empty to disable MCP.
+When enabled, the server's tools are available through the CLI, HTTP API,
+Telegram, and voice interfaces. If discovery fails (network, auth, or no tools
+advertised), the assistant logs a warning and starts without the MCP tools;
+`GET /health` reports `mcp_tools` and `mcp_error` so the failure stays visible.
+The documented `ACCEEDING_TITANS_MCP_*` name and the correctly spelled
+`ACCEDING_TITANS_MCP_*` are both accepted.
+
 ### 9.3 Telegram
 
 1. Message **@BotFather** → `/newbot` → choose a name and a username ending in
@@ -1247,7 +1309,7 @@ Set at minimum:
 LLM_PROVIDER=groq
 LLM_MODEL=openai/gpt-oss-120b
 GROQ_API_KEY=gsk_...
-LLM_FALLBACKS=google_genai:gemini-2.5-flash
+LLM_FALLBACKS=google_genai:gemini-3.5-flash
 GOOGLE_API_KEY=AIza...
 TIMEZONE=Africa/Lagos
 DATA_DIR=/opt/remonode-agent/data
@@ -1439,7 +1501,7 @@ per organisation, and it violates their terms.
 | Truncate tool output | a 12 KB page ≈ 3K tokens |
 | Summarise at 60 messages | keeps history bounded |
 | Cache tool results in SQLite | avoids repeat searches |
-| Use `gemini-2.5-flash-lite` for simple tasks | cheaper/faster |
+| Use `gemini-3.1-flash-lite` for simple tasks | cheaper/faster |
 | Route: small model for chat, big for reasoning | `ModelRouterMiddleware` |
 
 ### 11.4 When to pay
@@ -1484,7 +1546,8 @@ you add an email or payments tool, put `HumanInTheLoopMiddleware` in front of it
 | `No API key configured for provider 'groq'` | `.env` missing/empty | set `GROQ_API_KEY`, restart |
 | `401 Invalid API key` | wrong key or wrong provider | re-copy key; check `LLM_PROVIDER` matches |
 | `429 Too Many Requests` | rate limit | wait, or set `LLM_FALLBACKS` |
-| Model answers but never uses tools | model lacks tool calling, or tools not in prompt | use `gpt-oss-120b` / `gemini-2.5-flash`; list tools in prompt |
+| `413 Request too large ... tokens per minute` | history + fixed prompt exceed the per-minute budget | the bot now logs it, resets that chat's thread, and retries once; set a larger-budget `LLM_PROVIDER` and keep `LLM_FALLBACKS` populated |
+| Model answers but never uses tools | model lacks tool calling, or tools not in prompt | use `gpt-oss-120b` / `gemini-3.5-flash`; list tools in prompt |
 | `tool_calls` parse errors | model does not support function calling | switch model |
 | Empty reply | `MAX_OUTPUT_TOKENS` too low, or content-block parsing | raise limit; check `message_text()` |
 | Agent loops forever | no call limits | keep `ModelCallLimitMiddleware` |
@@ -1568,6 +1631,8 @@ use it.
 | `MAX_FETCH_CHARS` | `12000` | truncation for `fetch_url` |
 | `API_TOKEN` | empty | bearer token; empty disables auth |
 | `API_HOST` / `API_PORT` | `127.0.0.1` / `8000` | bind address |
+| `ACCEEDING_TITANS_MCP_URL` | empty | authenticated MCP endpoint ending in `/mcp/acceding-titans` |
+| `ACCEEDING_TITANS_MCP_TOKEN` | empty | Sanctum personal access token for the member account used by the agent |
 | `TELEGRAM_BOT_TOKEN` | empty | from @BotFather |
 | `TELEGRAM_ALLOWED_USER_IDS` | empty | comma-separated allowlist |
 | `TELEGRAM_VOICE_REPLIES_ENABLED` | `true` | boolean; send spoken replies to voice notes; incoming voice remains enabled when false |

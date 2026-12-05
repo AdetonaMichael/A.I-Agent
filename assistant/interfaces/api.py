@@ -16,6 +16,7 @@ from ..context import AssistantContext
 from ..db import get_db, init_db
 from ..graph import build_graph
 from ..messages import message_text
+from ..mcp import load_mcp_tools_safe
 from ..tools.browser import close_browser_sessions
 
 settings = get_settings()
@@ -25,8 +26,20 @@ settings = get_settings()
 async def lifespan(app: FastAPI):
     settings.ensure_dirs()
     init_db(settings.memory_db)
+
+    # The Acceding Titans tools are optional. A network or auth problem with
+    # the MCP server must not stop the assistant from serving requests.
+    mcp_tools, mcp_error = await load_mcp_tools_safe(settings)
+
+    app.state.mcp_tools = len(mcp_tools)
+    app.state.mcp_error = mcp_error
+
     async with AsyncSqliteSaver.from_conn_string(str(settings.checkpoint_db)) as saver:
-        app.state.agent = build_graph(settings=settings, checkpointer=saver)
+        app.state.agent = build_graph(
+            settings=settings,
+            checkpointer=saver,
+            extra_tools=mcp_tools,
+        )
         app.state.ready = True
         try:
             yield
@@ -62,6 +75,8 @@ async def health() -> dict[str, object]:
         "status": "ok" if getattr(app.state, "ready", False) else "starting",
         "app": settings.app_name,
         "model": settings.describe_model(),
+        "mcp_tools": getattr(app.state, "mcp_tools", 0),
+        "mcp_error": getattr(app.state, "mcp_error", None),
     }
 
 

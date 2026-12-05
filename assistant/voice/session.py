@@ -12,6 +12,7 @@ from ..config import Settings
 from ..conversation import ConversationManager
 from ..db import get_db, init_db
 from ..graph import build_graph
+from ..mcp import load_mcp_tools_safe
 from ..rendering import TerminalRenderer
 from ..tools.browser import close_browser_sessions
 from .audio import AudioIO
@@ -188,7 +189,12 @@ async def run_voice_session(settings: Settings) -> None:
     )
 
     async with AsyncSqliteSaver.from_conn_string(str(settings.checkpoint_db)) as saver:
-        agent = build_graph(settings=settings, checkpointer=saver)
+        mcp_tools, _mcp_error = await load_mcp_tools_safe(settings)
+        agent = build_graph(
+            settings=settings,
+            checkpointer=saver,
+            extra_tools=mcp_tools,
+        )
         recognizer = WhisperRecognizer(settings)
         synthesizer = PiperSynthesizer(settings)
         segmenter = SpeechSegmenter(settings)

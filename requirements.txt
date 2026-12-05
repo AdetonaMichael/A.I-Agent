@@ -1,5 +1,5 @@
 # Core agent stack (LangChain 1.x + LangGraph)
-langchain>=1.5,<2
+langchain[mcp]>=1.5,<2
 langchain-core>=1.8,<2
 langgraph>=1.2,<2
 langgraph-checkpoint-sqlite>=3.1,<4

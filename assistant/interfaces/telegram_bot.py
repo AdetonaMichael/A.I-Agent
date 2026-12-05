@@ -24,6 +24,7 @@ from ..config import get_settings
 from ..conversation import ConversationManager
 from ..db import get_db, init_db
 from ..graph import build_graph
+from ..mcp import load_mcp_tools_safe
 from ..reminders import ReminderRunner
 from ..tools.browser import close_browser_sessions
 from ..voice import VoiceError
@@ -140,6 +141,37 @@ async def cmd_id(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await update.message.reply_text(f"Your Telegram user id is {user.id}.")
 
 
+async def _run_text_turn(agent, application, chat_id: int, text: str) -> str:  # noqa: ANN001
+    manager = ConversationManager(
+        agent,
+        thread_id=_thread(chat_id),
+        chat_id=f"tg:{chat_id}",
+    )
+    async with _chat_lock(application, chat_id):
+        async for _ in manager.astream(text):
+            pass
+    return manager.last_response or "(no response)"
+
+
+def _is_context_overflow(exc: Exception) -> bool:
+    """True when the request itself is too large for the model's limit."""
+    status = getattr(exc, "status_code", None)
+    if status is None:
+        status = getattr(getattr(exc, "response", None), "status_code", None)
+    if status == 413:
+        return True
+
+    text = f"{type(exc).__name__}: {exc}".lower()
+    needles = (
+        "request too large",
+        "context_length_exceeded",
+        "maximum context length",
+        "too many tokens",
+        "reduce your message size",
+    )
+    return any(needle in text for needle in needles)
+
+
 async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     message = update.effective_message
     user = update.effective_user
@@ -154,17 +186,31 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 
     try:
         async with _typing_action(context.bot, chat_id):
-            async with _chat_lock(context.application, chat_id):
-                manager = ConversationManager(
-                    agent,
-                    thread_id=_thread(chat_id),
-                    chat_id=f"tg:{chat_id}",
-                )
-                async for _ in manager.astream(message.text):
-                    pass
-        reply = manager.last_response or "(no response)"
+            reply = await _run_text_turn(agent, context.application, chat_id, message.text)
     except Exception as exc:
-        reply = f"Something went wrong: {type(exc).__name__}: {exc}"
+        logger.exception("Telegram text handler failed")
+        if not _is_context_overflow(exc):
+            reply = f"Something went wrong: {type(exc).__name__}: {exc}"
+        else:
+            # The saved conversation is larger than the provider allows, so
+            # retrying it can never succeed. Start a clean thread and try once.
+            get_db().get_conversation_thread(f"telegram:{chat_id}", reset=True)
+            try:
+                async with _typing_action(context.bot, chat_id):
+                    reply = await _run_text_turn(
+                        agent, context.application, chat_id, message.text
+                    )
+                reply = (
+                    "The previous conversation hit the model's size limit, so I "
+                    "started a fresh one.\n\n" + reply
+                )
+            except Exception as retry_exc:
+                logger.exception("Telegram retry after conversation reset failed")
+                reply = (
+                    "Something went wrong and I couldn't recover automatically: "
+                    f"{type(retry_exc).__name__}: {retry_exc}\n"
+                    "Send /new and try again."
+                )
 
     for part in _split(reply):
         await message.reply_text(part)
@@ -301,8 +347,13 @@ async def _run() -> None:
     init_db(settings.memory_db)
 
     async with AsyncSqliteSaver.from_conn_string(str(settings.checkpoint_db)) as saver:
+        mcp_tools, _mcp_error = await load_mcp_tools_safe(settings)
         try:
-            agent = build_graph(settings=settings, checkpointer=saver)
+            agent = build_graph(
+                settings=settings,
+                checkpointer=saver,
+                extra_tools=mcp_tools,
+            )
         except ValueError as exc:
             raise SystemExit(
                 f"Configuration error: {exc}\n"

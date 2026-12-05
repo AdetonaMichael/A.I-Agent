@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import threading
 
 from langgraph.checkpoint.sqlite import SqliteSaver
@@ -9,6 +10,7 @@ from ..config import get_settings
 from ..conversation import ConversationManager
 from ..db import get_db, init_db
 from ..graph import build_graph
+from ..mcp import load_mcp_tools_safe
 from ..rendering import TerminalRenderer
 from ..tools.browser import close_browser_sessions
 
@@ -48,8 +50,18 @@ def main() -> None:
     _start_reminder_thread(console, stop)
 
     with SqliteSaver.from_conn_string(str(settings.checkpoint_db)) as saver:
+        mcp_tools, mcp_error = asyncio.run(load_mcp_tools_safe(settings))
+        if mcp_error:
+            console.print(
+                f"[yellow]Warning:[/] Acceding Titans tools are unavailable "
+                f"({mcp_error})."
+            )
         try:
-            agent = build_graph(settings=settings, checkpointer=saver)
+            agent = build_graph(
+                settings=settings,
+                checkpointer=saver,
+                extra_tools=mcp_tools,
+            )
         except ValueError as exc:
             console.print(f"[red]Configuration error:[/] {exc}")
             console.print("[dim]Copy .env.example to .env and add a free API key.[/]")

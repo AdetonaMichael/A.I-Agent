@@ -140,7 +140,7 @@ python -m pytest        # 26 passed
 | Provider | Free allowance (Nov 2026) | Good models | Get a key |
 |---|---|---|---|
 | **Groq** — recommended start | 30 req/min · **1,000 req/day** · 8K tok/min · 200K tok/day · no card | `openai/gpt-oss-120b`, `openai/gpt-oss-20b`, `qwen/qwen3.8-27b` | <https://console.groq.com/keys> |
-| **Google Gemini** | free tier per model, Flash-Lite most generous; 1M context | `gemini-2.5-flash`, `gemini-2.5-flash-lite` | <https://aistudio.google.com/apikey> |
+| **Google Gemini** | free tier per model, Flash-Lite most generous; 1M context | `gemini-3.5-flash`, `gemini-3.1-flash-lite` | <https://aistudio.google.com/apikey> |
 | **OpenRouter** | 20 req/min · 50 req/day on `:free` (1,000 after one-time $10) | any model ending in `:free` | <https://openrouter.ai/keys> |
 
 Limits change — always check the provider's live rate-limit page (linked in
@@ -149,7 +149,7 @@ Limits change — always check the provider's live rate-limit page (linked in
 Add a fallback chain so one provider outage does not stop you:
 
 ```dotenv
-LLM_FALLBACKS=google_genai:gemini-2.5-flash,openrouter:vendor/model:free
+LLM_FALLBACKS=google_genai:gemini-3.5-flash,openrouter:vendor/model:free
 ```
 
 ---
@@ -171,6 +171,8 @@ All settings live in `.env`. The most useful ones:
 | `MAX_TOOL_CALLS_PER_RUN` | `10` | tool-spam guard |
 | `API_TOKEN` | empty | bearer token; empty disables auth |
 | `API_HOST` / `API_PORT` | `127.0.0.1` / `8000` | bind address |
+| `ACCEEDING_TITANS_MCP_URL` | empty | optional authenticated MCP endpoint, ending in `/mcp/acceding-titans` |
+| `ACCEEDING_TITANS_MCP_TOKEN` | empty | Sanctum personal access token for the member account the agent should use |
 | `TELEGRAM_BOT_TOKEN` | empty | from @BotFather |
 | `TELEGRAM_ALLOWED_USER_IDS` | empty | comma-separated allowlist |
 | `TELEGRAM_VOICE_REPLIES_ENABLED` | `true` | boolean; send a spoken voice note after a voice-note request; text replies remain enabled |
@@ -196,6 +198,35 @@ All settings live in `.env`. The most useful ones:
 | `VOICE_MODEL_DIR` | `DATA_DIR/voice/models` | local cache for voice model files |
 
 Full reference: [GUIDE.md → Appendix A](GUIDE.md#appendix-a--env-reference).
+
+### Acceding Titans MCP
+
+The agent can discover and call the authenticated Acceding Titans MCP tools
+from its CLI, HTTP API, Telegram, and voice interfaces. Add the Laravel MCP
+endpoint and a dedicated Sanctum personal access token to the agent's `.env`:
+
+```dotenv
+ACCEEDING_TITANS_MCP_URL=http://127.0.0.1:8001/mcp/acceding-titans
+ACCEEDING_TITANS_MCP_TOKEN=<sanctum-personal-access-token>
+```
+
+Create the token for the member account the agent is authorized to act as, and
+store it only in the agent's local `.env` or deployment secret manager. Do not
+paste it into chat or commit it. The agent uses that one account's permissions
+and entitlements; it does not impersonate other members. The URL above assumes
+Laravel is running locally on `127.0.0.1:8001`; use HTTPS for a remote server.
+The agent discovers tools during startup, so start Laravel first and restart
+the agent after editing `.env`. If the MCP server is
+unreachable or rejects the token, the assistant logs a warning and keeps
+running without those tools; the HTTP `/health` response reports `mcp_tools`
+and `mcp_error`. Leave both settings empty to run without the integration.
+Both the documented `ACCEEDING_TITANS_MCP_*` spelling and the correctly
+spelled `ACCEDING_TITANS_MCP_*` are accepted.
+
+The initial MCP tools are read-only: account overview, opportunity search,
+own support tickets, own freelance orders, and network impact. Changes,
+payments, direct-message contents, staff notes, and birthday-surprise planning
+are not exposed through these tools.
 
 ---
 
@@ -451,7 +482,8 @@ More: [GUIDE.md → chapter 12](GUIDE.md#12-security).
 | `No API key configured for provider` | set the key in `.env`, restart |
 | `401 Invalid API key` | re-copy the key; check `LLM_PROVIDER` matches |
 | `429 Too Many Requests` | wait, or configure `LLM_FALLBACKS` |
-| Agent answers but never uses tools | model lacks tool calling — use `gpt-oss-120b` or `gemini-2.5-flash` |
+| `413 Request too large` in Telegram | history exceeds the model's token/minute budget; the bot logs it, resets that chat and retries once. Use a larger-budget primary model and set `LLM_FALLBACKS` |
+| Agent answers but never uses tools | model lacks tool calling - use `gpt-oss-120b` or `gemini-3.5-flash` |
 | `database is locked` | run one API replica; SQLite is single-writer |
 | Reminder never fires | the API/Telegram/CLI process must stay running |
 | Voice says it is disabled | set `VOICE_ENABLED=true` in `.env` |

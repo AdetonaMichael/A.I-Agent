@@ -3,8 +3,9 @@ from __future__ import annotations
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlsplit
 
-from pydantic import SecretStr, field_validator
+from pydantic import AliasChoices, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -40,6 +41,25 @@ class Settings(BaseSettings):
     api_token: str | None = None
     api_host: str = "127.0.0.1"
     api_port: int = 8000
+    # The documented variable name is ACCEEDING_TITANS_MCP_*; accept the
+    # correctly spelled ACCEDING_* form as well so a typo cannot silently
+    # disable the integration.
+    acceding_titans_mcp_url: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices(
+            "acceding_titans_mcp_url",
+            "ACCEEDING_TITANS_MCP_URL",
+            "ACCEDING_TITANS_MCP_URL",
+        ),
+    )
+    acceding_titans_mcp_token: SecretStr | None = Field(
+        default=None,
+        validation_alias=AliasChoices(
+            "acceding_titans_mcp_token",
+            "ACCEEDING_TITANS_MCP_TOKEN",
+            "ACCEDING_TITANS_MCP_TOKEN",
+        ),
+    )
     telegram_bot_token: str | None = None
     telegram_allowed_user_ids: str = ""
     telegram_voice_replies_enabled: bool = True
@@ -114,6 +134,56 @@ class Settings(BaseSettings):
         if not 1 <= value <= 65_535:
             raise ValueError("mail_smtp_port must be between 1 and 65535")
         return value
+
+    @field_validator("acceding_titans_mcp_url", mode="before")
+    @classmethod
+    def _normalize_mcp_url(cls, value: object) -> object:
+        if isinstance(value, str) and not value.strip():
+            return None
+        if isinstance(value, str):
+            return value.strip()
+        return value
+
+    @field_validator("acceding_titans_mcp_token", mode="before")
+    @classmethod
+    def _normalize_mcp_token(cls, value: object) -> object:
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
+    @model_validator(mode="after")
+    def _validate_mcp_connection(self) -> Settings:
+        url = self.acceding_titans_mcp_url
+        token = self.acceding_titans_mcp_token
+
+        if bool(url) != (token is not None):
+            raise ValueError(
+                "Set both ACCEEDING_TITANS_MCP_URL and "
+                "ACCEEDING_TITANS_MCP_TOKEN to enable the MCP connection."
+            )
+
+        if url:
+            parsed = urlsplit(url)
+            host = (parsed.hostname or "").lower()
+            local_hosts = {"localhost", "127.0.0.1", "::1"}
+            is_local_http = parsed.scheme == "http" and host in local_hosts
+            valid_path = parsed.path.rstrip("/").endswith("/mcp/acceding-titans")
+
+            if (
+                (parsed.scheme != "https" and not is_local_http)
+                or not host
+                or parsed.username
+                or parsed.password
+                or parsed.fragment
+                or parsed.query
+                or not valid_path
+            ):
+                raise ValueError(
+                    "ACCEEDING_TITANS_MCP_URL must be an HTTPS URL ending in "
+                    "/mcp/acceding-titans (HTTP is allowed only for localhost)."
+                )
+
+        return self
 
     # --- derived paths ------------------------------------------------------
     @property
