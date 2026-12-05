@@ -216,6 +216,28 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         await message.reply_text(part)
 
 
+async def _run_voice_turn(
+    agent,
+    application,
+    chat_id: int,
+    transcript: str,
+    normalizer,
+    speech_parts: list[str],
+) -> str:
+    async with _chat_lock(application, chat_id):
+        manager = ConversationManager(
+            agent,
+            thread_id=_thread(chat_id),
+            chat_id=f"tg:{chat_id}",
+        )
+        async for chunk in manager.astream(transcript):
+            if normalizer is not None:
+                speech_parts.extend(normalizer.feed(chunk))
+        if normalizer is not None:
+            speech_parts.extend(normalizer.finish())
+    return manager.last_response or "(no response)"
+
+
 async def handle_voice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     message = update.effective_message
     user = update.effective_user
@@ -273,22 +295,48 @@ async def handle_voice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         )
         speech_parts: list[str] = []
         try:
-            async with _chat_lock(context.application, chat_id):
-                manager = ConversationManager(
-                    agent,
-                    thread_id=_thread(chat_id),
-                    chat_id=f"tg:{chat_id}",
-                )
-                async for chunk in manager.astream(transcript):
-                    if normalizer is not None:
-                        speech_parts.extend(normalizer.feed(chunk))
-                if normalizer is not None:
-                    speech_parts.extend(normalizer.finish())
-            reply = manager.last_response or "(no response)"
+            reply = await _run_voice_turn(
+                agent,
+                context.application,
+                chat_id,
+                transcript,
+                normalizer,
+                speech_parts,
+            )
         except Exception as exc:
             logger.exception("Could not generate Telegram voice-note response")
-            await message.reply_text(f"Something went wrong: {type(exc).__name__}: {exc}")
-            return
+            if not _is_context_overflow(exc):
+                await message.reply_text(
+                    f"Something went wrong: {type(exc).__name__}: {exc}"
+                )
+                return
+            # The saved conversation is larger than the provider allows, so a
+            # retry against the same thread can never succeed.
+            get_db().get_conversation_thread(f"telegram:{chat_id}", reset=True)
+            speech_parts.clear()
+            if normalizer is not None:
+                normalizer = SpeechTextNormalizer()
+            try:
+                reply = await _run_voice_turn(
+                    agent,
+                    context.application,
+                    chat_id,
+                    transcript,
+                    normalizer,
+                    speech_parts,
+                )
+            except Exception as retry_exc:
+                logger.exception("Telegram voice retry after conversation reset failed")
+                await message.reply_text(
+                    "Something went wrong and I couldn't recover automatically: "
+                    f"{type(retry_exc).__name__}: {retry_exc}\n"
+                    "Send /new and try again."
+                )
+                return
+            reply = (
+                "The previous conversation hit the model's size limit, so I "
+                "started a fresh one.\n\n" + reply
+            )
 
         for part in _split(reply):
             await message.reply_text(part)
