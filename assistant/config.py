@@ -80,6 +80,13 @@ class Settings(BaseSettings):
     max_tool_calls_per_run: int = 10
     http_timeout: float = 30.0
     max_fetch_chars: int = 12_000
+    turn_timeout_seconds: float = 120.0
+    # Optional comma-separated tool groups ("core", "email"); empty = auto.
+    tool_groups: str = ""
+
+    # --- alerts / observability --------------------------------------------
+    alerts_enabled: bool = True
+    alert_min_interval_seconds: int = 300
 
     # --- optional local voice interface -----------------------------------
     voice_enabled: bool = False
@@ -133,6 +140,20 @@ class Settings(BaseSettings):
     def _validate_mail_smtp_port(cls, value: int) -> int:
         if not 1 <= value <= 65_535:
             raise ValueError("mail_smtp_port must be between 1 and 65535")
+        return value
+
+    @field_validator("turn_timeout_seconds")
+    @classmethod
+    def _validate_turn_timeout(cls, value: float) -> float:
+        if not 5 <= value <= 900:
+            raise ValueError("turn_timeout_seconds must be between 5 and 900")
+        return value
+
+    @field_validator("alert_min_interval_seconds")
+    @classmethod
+    def _validate_alert_interval(cls, value: int) -> int:
+        if value < 0:
+            raise ValueError("alert_min_interval_seconds must be zero or greater")
         return value
 
     @field_validator("acceding_titans_mcp_url", mode="before")

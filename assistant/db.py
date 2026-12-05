@@ -12,7 +12,7 @@ import json
 import sqlite3
 import threading
 from contextlib import closing
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -77,6 +77,23 @@ CREATE TABLE IF NOT EXISTS email_drafts (
 
 CREATE INDEX IF NOT EXISTS idx_email_drafts_pending
     ON email_drafts (chat_id, status, expires_at);
+
+CREATE TABLE IF NOT EXISTS turn_metrics (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    at              TEXT NOT NULL,
+    interface       TEXT NOT NULL,
+    chat_id         TEXT NOT NULL,
+    model           TEXT,
+    input_tokens    INTEGER NOT NULL DEFAULT 0,
+    output_tokens   INTEGER NOT NULL DEFAULT 0,
+    latency_ms      INTEGER NOT NULL DEFAULT 0,
+    tool_calls      INTEGER NOT NULL DEFAULT 0,
+    fallback_used   INTEGER NOT NULL DEFAULT 0,
+    success         INTEGER NOT NULL,
+    error_type      TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_turn_metrics_at ON turn_metrics (at);
 """
 
 
@@ -453,6 +470,92 @@ class Database:
                 (draft_id, chat_id),
             )
             return cur.rowcount > 0
+
+    # ------------------------------------------------------------- telemetry
+    def record_turn(
+        self,
+        *,
+        interface: str,
+        chat_id: str,
+        model: str | None,
+        input_tokens: int,
+        output_tokens: int,
+        latency_ms: int,
+        tool_calls: int,
+        fallback_used: bool,
+        success: bool,
+        error_type: str | None = None,
+    ) -> None:
+        with self._lock, closing(self._connect()) as conn, conn:
+            conn.execute(
+                """
+                INSERT INTO turn_metrics
+                    (at, interface, chat_id, model, input_tokens, output_tokens,
+                     latency_ms, tool_calls, fallback_used, success, error_type)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    iso(utcnow()),
+                    interface,
+                    chat_id,
+                    model,
+                    max(0, int(input_tokens)),
+                    max(0, int(output_tokens)),
+                    max(0, int(latency_ms)),
+                    max(0, int(tool_calls)),
+                    1 if fallback_used else 0,
+                    1 if success else 0,
+                    error_type,
+                ),
+            )
+
+    def last_turn(self) -> dict[str, Any] | None:
+        with closing(self._connect()) as conn:
+            row = conn.execute(
+                "SELECT * FROM turn_metrics ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+        return dict(row) if row is not None else None
+
+    def turn_stats(self, hours: int = 24) -> dict[str, Any]:
+        cutoff = iso(utcnow() - timedelta(hours=max(1, hours)))
+        with closing(self._connect()) as conn:
+            totals = conn.execute(
+                """
+                SELECT COUNT(*)                        AS turns,
+                       COALESCE(SUM(success), 0)       AS successes,
+                       COALESCE(SUM(1 - success), 0)   AS errors,
+                       COALESCE(SUM(input_tokens), 0)  AS input_tokens,
+                       COALESCE(SUM(output_tokens), 0) AS output_tokens,
+                       COALESCE(SUM(tool_calls), 0)    AS tool_calls,
+                       COALESCE(SUM(fallback_used), 0) AS fallbacks,
+                       COALESCE(AVG(latency_ms), 0)    AS avg_latency_ms
+                FROM turn_metrics
+                WHERE at >= ?
+                """,
+                (cutoff,),
+            ).fetchone()
+            by_interface = conn.execute(
+                """
+                SELECT interface,
+                       COUNT(*)                      AS turns,
+                       COALESCE(SUM(1 - success), 0) AS errors,
+                       COALESCE(AVG(latency_ms), 0)  AS avg_latency_ms
+                FROM turn_metrics
+                WHERE at >= ?
+                GROUP BY interface
+                ORDER BY turns DESC
+                """,
+                (cutoff,),
+            ).fetchall()
+
+        result = dict(totals) if totals is not None else {}
+        turns = int(result.get("turns") or 0)
+        successes = int(result.get("successes") or 0)
+        result["success_rate"] = round(successes / turns, 4) if turns else 0.0
+        result["avg_latency_ms"] = round(float(result.get("avg_latency_ms") or 0), 1)
+        result["hours"] = hours
+        result["by_interface"] = [dict(row) for row in by_interface]
+        return result
 
 
 # ---------------------------------------------------------------------------

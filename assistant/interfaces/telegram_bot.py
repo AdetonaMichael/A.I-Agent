@@ -24,7 +24,9 @@ from ..config import get_settings
 from ..conversation import ConversationManager
 from ..db import get_db, init_db
 from ..graph import build_graph
+from ..locking import AlreadyRunning, InstanceLock
 from ..mcp import load_mcp_tools_safe
+from ..observability import configure_logging, install_exception_hooks
 from ..reminders import ReminderRunner
 from ..tools.browser import close_browser_sessions
 from ..voice import VoiceError
@@ -142,10 +144,14 @@ async def cmd_id(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def _run_text_turn(agent, application, chat_id: int, text: str) -> str:  # noqa: ANN001
+    settings = get_settings()
     manager = ConversationManager(
         agent,
         thread_id=_thread(chat_id),
         chat_id=f"tg:{chat_id}",
+        interface="telegram",
+        primary_model=settings.describe_model(),
+        timeout_seconds=settings.turn_timeout_seconds,
     )
     async with _chat_lock(application, chat_id):
         async for _ in manager.astream(text):
@@ -224,11 +230,15 @@ async def _run_voice_turn(
     normalizer,
     speech_parts: list[str],
 ) -> str:
+    settings = get_settings()
     async with _chat_lock(application, chat_id):
         manager = ConversationManager(
             agent,
             thread_id=_thread(chat_id),
             chat_id=f"tg:{chat_id}",
+            interface="telegram_voice",
+            primary_model=settings.describe_model(),
+            timeout_seconds=settings.turn_timeout_seconds,
         )
         async for chunk in manager.astream(transcript):
             if normalizer is not None:
